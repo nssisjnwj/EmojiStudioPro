@@ -36,7 +36,7 @@ function askHidden(string $s): string {
 function requireApi(string $autoload): void {
     if (!is_file($autoload)) { throw new RuntimeException('Dependencies missing. Run ./install.sh'); }
     require_once $autoload;
-    if (!class_exists(\danog\\MadelineProto\\API::class)) {
+    if (!class_exists(\danog\MadelineProto\API::class)) {
         throw new RuntimeException('MadelineProto class not found. Run ./install.sh');
     }
 }
@@ -51,8 +51,8 @@ function securePermissions(string $path): void {
 function sessionExists(string $path): bool {
     return is_dir($path) && count(array_diff(scandir($path) ?: [], ['.','..'])) > 0;
 }
-function makeApi(string $sessionPath): \danog\\MadelineProto\\API {
-    return new \danog\\MadelineProto\\API($sessionPath);
+function makeApi(string $sessionPath): \danog\MadelineProto\API {
+    return new \danog\MadelineProto\API($sessionPath);
 }
 function deriveKey(string $password, string $salt): string {
     return hash_pbkdf2('sha256', $password, $salt, 310000, 32, true);
@@ -149,9 +149,9 @@ try {
             $apiId = ask("API ID: ");
             $apiHash = askHidden("API Hash (hidden): ");
             if (!ctype_digit($apiId) || $apiHash === '') { say("Invalid API ID/API Hash."); continue; }
-            $settings = new \danog\\MadelineProto\\Settings;
+            $settings = new \danog\MadelineProto\Settings;
             $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
-            $api = new \danog\\MadelineProto\\API($sessionPath, $settings);
+            $api = new \danog\MadelineProto\API($sessionPath, $settings);
             say("QR login flow starting. Scan from Telegram > Settings > Devices > Link Desktop Device.");
             $api->start();
             $self = $api->getSelf();
@@ -169,14 +169,14 @@ try {
             if (!ctype_digit($apiId) || $apiHash === '' || !preg_match('/^\\+[1-9][0-9]{5,14}$/', $phone)) {
                 say("Invalid API ID, API Hash, or phone format."); continue;
             }
-            $settings = new \danog\\MadelineProto\\Settings;
+            $settings = new \danog\MadelineProto\Settings;
             $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
-            $api = new \danog\\MadelineProto\\API($sessionPath, $settings);
+            $api = new \danog\MadelineProto\API($sessionPath, $settings);
             $api->phoneLogin($phone);
             $code = askHidden("Enter the Telegram login code: ");
             try {
                 $api->completePhoneLogin($code);
-            } catch (\danog\\MadelineProto\\RPCErrorException $e) {
+            } catch (\danog\MadelineProto\RPCErrorException $e) {
                 if (!str_contains($e->getMessage(), 'SESSION_PASSWORD_NEEDED')) { throw $e; }
                 $password = askHidden("Two-step verification password: ");
                 $api->complete2faLogin($password);
