@@ -372,7 +372,7 @@ try {
             $p1 = askHidden("Choose backup password (12+ characters): ");
             $p2 = askHidden("Repeat backup password: ");
             if (strlen($p1) < 12 || !hash_equals($p1, $p2)) { say("Password too short or passwords do not match."); continue; }
-            $out = $storage . '/' . $name . '.mtbackup';
+            $out = $storage . '/' . $name . '.evc';
             if (file_exists($out)) { say("That filename already exists; choose another name."); continue; }
             encryptedBackup($sessionPath, $out, $p1);
             say("[OK] Authenticated AES-256-GCM encrypted backup created: " . $out);
@@ -382,8 +382,8 @@ try {
 
         if ($choice === '5') {
             $storage = getenv('HOME') . '/storage/downloads';
-            $file = ask("Backup filename in Downloads (e.g. my-session.mtbackup): ");
-            if (!preg_match('/^[A-Za-z0-9_-]{1,48}\\.mtbackup$/', $file)) { say("Invalid filename."); continue; }
+            $file = ask("Backup filename in Downloads (e.g. my-session.evc): ");
+            if (!preg_match('/^[A-Za-z0-9_-]{1,48}\\.evc$/', $file)) { say("Invalid filename."); continue; }
             $backup = $storage . '/' . $file;
             if (!is_file($backup)) { say("Backup file not found."); continue; }
             if (sessionExists($sessionPath)) { say("A session already exists. Do not overwrite it; use option 3 only if you intend to log out that session."); continue; }
