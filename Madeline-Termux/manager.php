@@ -16,25 +16,34 @@ $base = __DIR__;
 $sessionDir = $base . '/session';
 $sessionPath = $sessionDir . '/telegram.madeline';
 $autoload = $base . '/vendor/autoload.php';
+// Prefer the controlling terminal instead of STDIN: MadelineProto workers may
+// consume/close the inherited STDIN stream after an API operation.
+$terminalInput = @fopen('/dev/tty', 'r');
+if ($terminalInput === false) { $terminalInput = STDIN; }
 
 function say(string $s): void { fwrite(STDOUT, $s . PHP_EOL); }
 function ask(string $s): string {
+    global $terminalInput;
     fwrite(STDOUT, $s);
-    $v = fgets(STDIN);
+    $v = fgets($terminalInput);
     if ($v === false) {
-        throw new RuntimeException('Terminal input is closed. Reopen Termux and run php manager.php directly.');
+        throw new RuntimeException('Cannot read from the Termux terminal. Run php manager.php directly in the Termux app.');
     }
     return trim($v);
 }
 function askHidden(string $s): string {
+    global $terminalInput;
     fwrite(STDOUT, $s);
-    $tty = function_exists('stream_isatty') && @stream_isatty(STDIN);
+    $tty = function_exists('stream_isatty') && @stream_isatty($terminalInput);
     if ($tty) { @shell_exec('stty -echo'); }
-    try { $v = fgets(STDIN); }
+    try { $v = fgets($terminalInput); }
     finally {
         if ($tty) { @shell_exec('stty echo'); fwrite(STDOUT, PHP_EOL); }
     }
     return trim($v === false ? '' : $v);
+}
+function pauseMenu(): void {
+    ask("Press Enter to return to the main menu...");
 }
 function requireApi(string $autoload): void {
     if (!is_file($autoload)) { throw new RuntimeException('Dependencies missing. Run ./install.sh'); }
@@ -297,15 +306,21 @@ try {
             say("[OK] MTProxy settings saved to the local MadelineProto session.");
             say("New Telegram connections will use the proxy. Restart this manager if the connection was already open.");
             say("Telegram may show the proxy server's approximate location, or still show Unknown.");
+            pauseMenu();
             continue;
         }
 
         if ($choice === '7') {
             if (!sessionExists($sessionPath)) { say("No local session found."); continue; }
-            $confirm = ask("Disable proxy and connect directly using the phone's Termux network? Type DIRECT: ");
-            if ($confirm !== 'DIRECT') { say("Cancelled."); continue; }
+            $confirm = ask("Disable proxy and use the direct Termux connection? Enter 1 to confirm, 0 to cancel: ");
+            if ($confirm !== '1') {
+                say("Cancelled. Proxy settings were not changed.");
+                pauseMenu();
+                continue;
+            }
             applyMtProxy($sessionPath, null);
             say("[OK] Proxy list cleared. New connections will use the normal Termux network.");
+            pauseMenu();
             continue;
         }
 
