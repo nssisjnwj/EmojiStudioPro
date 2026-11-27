@@ -164,8 +164,12 @@ function encryptedBackup(string $sourceDir, string $outputFile, string $password
         $cipher = openssl_encrypt($plain, 'aes-256-gcm', deriveKey($password, $salt), OPENSSL_RAW_DATA, $iv, $tag, 'MadelineTermuxBackupV1');
         if ($cipher === false) { throw new RuntimeException('Encryption failed.'); }
         $payload = "MTB1" . $salt . $iv . $tag . $cipher;
-        if (file_put_contents($outputFile, $payload, LOCK_EX) === false) {
-            throw new RuntimeException('Could not write backup file. Check Downloads permission.');
+        // Android shared-storage streams may not support flock/LOCK_EX.
+        // Write without an exclusive lock, then verify the exact byte count.
+        $written = file_put_contents($outputFile, $payload);
+        if ($written === false || $written !== strlen($payload)) {
+            if (is_file($outputFile)) { @unlink($outputFile); }
+            throw new RuntimeException('Could not write the complete backup file. Check Downloads permission and free space.');
         }
         @chmod($outputFile, 0600);
     } finally {
