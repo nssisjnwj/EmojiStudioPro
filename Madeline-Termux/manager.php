@@ -54,6 +54,38 @@ function sessionExists(string $path): bool {
 function makeApi(string $sessionPath): \danog\MadelineProto\API {
     return new \danog\MadelineProto\API($sessionPath);
 }
+
+function parseMtProxyLink(string $link): array {
+    $parts = parse_url(trim($link));
+    if (!is_array($parts) || strtolower($parts['scheme'] ?? '') !== 'https'
+        || !in_array(strtolower($parts['host'] ?? ''), ['t.me', 'telegram.me'], true)
+        || ($parts['path'] ?? '') !== '/proxy') {
+        throw new RuntimeException('Paste a Telegram MTProxy link in the form https://t.me/proxy?server=HOST&port=PORT&secret=SECRET');
+    }
+    parse_str($parts['query'] ?? '', $q);
+    $host = (string) ($q['server'] ?? '');
+    $port = filter_var($q['port'] ?? null, FILTER_VALIDATE_INT);
+    $secret = (string) ($q['secret'] ?? '');
+    if ($host === '' || strlen($host) > 253
+        || !preg_match('/^(?=.{1,253}$)[A-Za-z0-9.-]+$/', $host)
+        || !$port || $port < 1 || $port > 65535 || $secret === '') {
+        throw new RuntimeException('The proxy link is missing a valid server, port, or secret.');
+    }
+    \danog\MadelineProto\Stream\MTProtoTransport\ObfuscatedStream::decodeSecret($secret);
+    return ['address' => $host, 'port' => $port, 'secret' => $secret];
+}
+function applyMtProxy(string $sessionPath, ?array $proxy): void {
+    $api = makeApi($sessionPath);
+    $connection = new \danog\MadelineProto\Settings\Connection();
+    if ($proxy === null) {
+        $connection->clearProxies();
+    } else {
+        $connection->addProxy(\danog\MadelineProto\Stream\MTProtoTransport\ObfuscatedStream::class, $proxy);
+    }
+    $api->updateSettings($connection);
+    unset($api);
+}
+
 function deriveKey(string $password, string $salt): string {
     return hash_pbkdf2('sha256', $password, $salt, 310000, 32, true);
 }
@@ -139,6 +171,8 @@ try {
         echo "3) Logout current session and remove local session" . PHP_EOL;
         echo "4) Create password-protected session backup" . PHP_EOL;
         echo "5) Restore encrypted session backup" . PHP_EOL;
+        echo "6) Set MTProto proxy for current session" . PHP_EOL;
+        echo "7) Disable proxy and use Termux network directly" . PHP_EOL;
         echo "0) Exit" . PHP_EOL;
         $choice = ask("Select: ");
 
@@ -244,6 +278,27 @@ try {
             restoreBackup($backup, $sessionPath, $password);
             say("[OK] Session backup decrypted and restored locally.");
             say("Open Telegram > Settings > Devices to review active devices.");
+            continue;
+        }
+
+
+        if ($choice === '6') {
+            if (!sessionExists($sessionPath)) { say("No local session found. Log in first."); continue; }
+            $link = ask("Paste MTProxy link: ");
+            $proxy = parseMtProxyLink($link);
+            applyMtProxy($sessionPath, $proxy);
+            say("[OK] MTProxy settings saved to the local MadelineProto session.");
+            say("New Telegram connections will use the proxy. Restart this manager if the connection was already open.");
+            say("Telegram may show the proxy server's approximate location, or still show Unknown.");
+            continue;
+        }
+
+        if ($choice === '7') {
+            if (!sessionExists($sessionPath)) { say("No local session found."); continue; }
+            $confirm = ask("Disable proxy and connect directly using the phone's Termux network? Type DIRECT: ");
+            if ($confirm !== 'DIRECT') { say("Cancelled."); continue; }
+            applyMtProxy($sessionPath, null);
+            say("[OK] Proxy list cleared. New connections will use the normal Termux network.");
             continue;
         }
 
