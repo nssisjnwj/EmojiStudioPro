@@ -63,6 +63,41 @@ function securePermissions(string $path): void {
 function sessionExists(string $path): bool {
     return is_dir($path) && count(array_diff(scandir($path) ?: [], ['.','..'])) > 0;
 }
+function createCandidateSessionPath(string $sessionDir): string {
+    return $sessionDir . '/telegram.madeline.pending-' . bin2hex(random_bytes(5));
+}
+function removeDirectoryTree(string $path): void {
+    if (!is_dir($path)) { return; }
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($it as $item) {
+        $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+    }
+    @rmdir($path);
+}
+function activateCandidateSession(string $candidate, string $target, string $sessionDir): void {
+    if (!is_dir($candidate)) { throw new RuntimeException('New session directory was not created.'); }
+    securePermissions($candidate);
+    $previous = null;
+    if (is_dir($target)) {
+        $previous = $sessionDir . '/telegram.madeline.previous-' . date('Ymd-His') . '-' . bin2hex(random_bytes(3));
+        if (!@rename($target, $previous)) {
+            throw new RuntimeException('Could not preserve the previous session. Check file permissions; no session was replaced.');
+        }
+    }
+    if (!@rename($candidate, $target)) {
+        if ($previous !== null && is_dir($previous)) { @rename($previous, $target); }
+        throw new RuntimeException('Could not activate the new session. The previous session was restored.');
+    }
+    @chmod($target, 0700);
+    say('[OK] New session is now active locally.');
+    if ($previous !== null) {
+        say('[SECURITY] Previous local session was preserved in: ' . basename($previous));
+        say('It remains an authorized Telegram device until you log it out from Telegram > Settings > Devices.');
+    }
+}
 function makeApi(string $sessionPath): \danog\MadelineProto\API {
     return new \danog\MadelineProto\API($sessionPath);
 }
@@ -188,31 +223,40 @@ try {
         echo "0) Exit" . PHP_EOL;
         $choice = ask("Select (0-7): ");
         if ($choice === '') {
-            say("No selection received. Enter 6 first to configure a proxy, then paste the proxy link.");
+            say("No selection received. Please enter a menu number from 0 to 7.");
             continue;
         }
 
         if ($choice === '0') { break; }
 
         if ($choice === '1') {
-            if (sessionExists($sessionPath)) { say("A session already exists. Use option 3 first if you intend to replace it."); continue; }
+            if (sessionExists($sessionPath)) {
+                $replace = ask("A session already exists. Create a new login and keep the old local session as backup? (y/n): ");
+                if (strtolower($replace) !== 'y') { say("Cancelled. Existing session was not changed."); pauseMenu(); continue; }
+            }
             $apiId = ask("API ID: ");
             $apiHash = askHidden("API Hash (hidden): ");
             if (!ctype_digit($apiId) || $apiHash === '') { say("Invalid API ID/API Hash."); continue; }
             $settings = new \danog\MadelineProto\Settings;
             $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
-            $api = new \danog\MadelineProto\API($sessionPath, $settings);
+            $candidatePath = createCandidateSessionPath($sessionDir);
+            $api = new \danog\MadelineProto\API($candidatePath, $settings);
             say("QR login flow starting. Scan from Telegram > Settings > Devices > Link Desktop Device.");
             $api->start();
             $self = $api->getSelf();
             if (empty($self['id'])) { throw new RuntimeException('Login could not be verified.'); }
-            securePermissions($sessionPath);
+            unset($api);
+            activateCandidateSession($candidatePath, $sessionPath, $sessionDir);
             say("[OK] QR login verified; session saved locally.");
+            pauseMenu();
             continue;
         }
 
         if ($choice === '2') {
-            if (sessionExists($sessionPath)) { say("A session already exists. Use option 3 first if you intend to replace it."); continue; }
+            if (sessionExists($sessionPath)) {
+                $replace = ask("A session already exists. Create a new login and keep the old local session as backup? (y/n): ");
+                if (strtolower($replace) !== 'y') { say("Cancelled. Existing session was not changed."); pauseMenu(); continue; }
+            }
             $apiId = ask("API ID: ");
             $apiHash = askHidden("API Hash (hidden): ");
             $phone = ask("Phone number with country code (e.g. +98...): ");
@@ -225,8 +269,9 @@ try {
             $settings = new \danog\MadelineProto\Settings;
             $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
             $api = null;
+            $candidatePath = createCandidateSessionPath($sessionDir);
             try {
-                $api = new \danog\MadelineProto\API($sessionPath, $settings);
+                $api = new \danog\MadelineProto\API($candidatePath, $settings);
                 $sentCode = $api->phoneLogin($phone);
                 if (!is_array($sentCode) || empty($sentCode['phone_code_hash'])) {
                     throw new RuntimeException('Telegram did not return a valid login-code request.');
@@ -264,11 +309,15 @@ try {
                     throw new RuntimeException('Telegram did not confirm an authorized user session. No success was reported.');
                 }
 
-                securePermissions($sessionPath);
+                unset($api);
+                $api = null;
+                activateCandidateSession($candidatePath, $sessionPath, $sessionDir);
                 say("[OK] Phone login verified; session saved locally.");
             } catch (\Throwable $e) {
                 say("[ERROR] Phone login failed: " . $e->getMessage());
-                say("No successful login was confirmed. Local data was kept; do not share the session folder.");
+                say("No successful login was confirmed. The previous session, if any, was kept.");
+                if ($api !== null) { unset($api); $api = null; }
+                removeDirectoryTree($candidatePath);
             } finally {
                 if ($api !== null) { unset($api); }
             }
