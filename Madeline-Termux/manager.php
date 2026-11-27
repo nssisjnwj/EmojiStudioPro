@@ -1,0 +1,251 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * Local-only session manager for MadelineProto on Termux.
+ * Never uploads session data. Encrypted backups use AES-256-GCM + PBKDF2.
+ */
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit("CLI only.\n");
+}
+umask(0077);
+
+$base = __DIR__;
+$sessionDir = $base . '/session';
+$sessionPath = $sessionDir . '/telegram.madeline';
+$autoload = $base . '/vendor/autoload.php';
+
+function say(string $s): void { fwrite(STDOUT, $s . PHP_EOL); }
+function ask(string $s): string {
+    fwrite(STDOUT, $s);
+    $v = fgets(STDIN);
+    return trim($v === false ? '' : $v);
+}
+function askHidden(string $s): string {
+    fwrite(STDOUT, $s);
+    $tty = function_exists('stream_isatty') && @stream_isatty(STDIN);
+    if ($tty) { @shell_exec('stty -echo'); }
+    try { $v = fgets(STDIN); }
+    finally {
+        if ($tty) { @shell_exec('stty echo'); fwrite(STDOUT, PHP_EOL); }
+    }
+    return trim($v === false ? '' : $v);
+}
+function requireApi(string $autoload): void {
+    if (!is_file($autoload)) { throw new RuntimeException('Dependencies missing. Run ./install.sh'); }
+    require_once $autoload;
+    if (!class_exists(\\danog\\MadelineProto\\API::class)) {
+        throw new RuntimeException('MadelineProto class not found. Run ./install.sh');
+    }
+}
+function securePermissions(string $path): void {
+    if (is_dir($path)) { @chmod($path, 0700); }
+    if (is_file($path)) { @chmod($path, 0600); }
+    foreach (glob($path . '/*') ?: [] as $item) {
+        if (is_dir($item)) { securePermissions($item); }
+        elseif (is_file($item)) { @chmod($item, 0600); }
+    }
+}
+function sessionExists(string $path): bool {
+    return is_dir($path) && count(array_diff(scandir($path) ?: [], ['.','..'])) > 0;
+}
+function makeApi(string $sessionPath): \\danog\\MadelineProto\\API {
+    return new \\danog\\MadelineProto\\API($sessionPath);
+}
+function deriveKey(string $password, string $salt): string {
+    return hash_pbkdf2('sha256', $password, $salt, 310000, 32, true);
+}
+function encryptedBackup(string $sourceDir, string $outputFile, string $password): void {
+    if (!extension_loaded('openssl')) { throw new RuntimeException('PHP OpenSSL extension is required.'); }
+    if (!class_exists(PharData::class)) { throw new RuntimeException('PHP PharData is unavailable.'); }
+    $tmp = sys_get_temp_dir() . '/mp-' . bin2hex(random_bytes(8));
+    $tar = $tmp . '.tar';
+    $gz = $tmp . '.tar.gz';
+    try {
+        $phar = new PharData($tar);
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($sourceDir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::LEAVES_ONLY
+        );
+        foreach ($it as $file) {
+            if (!$file->isFile()) { continue; }
+            $relative = substr($file->getPathname(), strlen($sourceDir) + 1);
+            $phar->addFile($file->getPathname(), 'telegram.madeline/' . $relative);
+        }
+        unset($phar);
+        (new PharData($tar))->compress(Phar::GZ);
+        unset($phar);
+        $plain = file_get_contents($gz);
+        if ($plain === false) { throw new RuntimeException('Could not read temporary archive.'); }
+        $salt = random_bytes(16);
+        $iv = random_bytes(12);
+        $tag = '';
+        $cipher = openssl_encrypt($plain, 'aes-256-gcm', deriveKey($password, $salt), OPENSSL_RAW_DATA, $iv, $tag, 'MadelineTermuxBackupV1');
+        if ($cipher === false) { throw new RuntimeException('Encryption failed.'); }
+        $payload = "MTB1" . $salt . $iv . $tag . $cipher;
+        if (file_put_contents($outputFile, $payload, LOCK_EX) === false) {
+            throw new RuntimeException('Could not write backup file. Check Downloads permission.');
+        }
+        @chmod($outputFile, 0600);
+    } finally {
+        foreach ([$tar, $gz] as $f) { if (is_file($f)) { @unlink($f); } }
+    }
+}
+function restoreBackup(string $backupFile, string $targetDir, string $password): void {
+    $payload = file_get_contents($backupFile);
+    if ($payload === false || strlen($payload) < 48 || substr($payload, 0, 4) !== 'MTB1') {
+        throw new RuntimeException('Unsupported or damaged backup file.');
+    }
+    $salt = substr($payload, 4, 16);
+    $iv = substr($payload, 20, 12);
+    $tag = substr($payload, 32, 16);
+    $cipher = substr($payload, 48);
+    $plain = openssl_decrypt($cipher, 'aes-256-gcm', deriveKey($password, $salt), OPENSSL_RAW_DATA, $iv, $tag, 'MadelineTermuxBackupV1');
+    if ($plain === false) { throw new RuntimeException('Wrong password or backup integrity check failed.'); }
+
+    $tmpGz = sys_get_temp_dir() . '/mp-restore-' . bin2hex(random_bytes(8)) . '.tar.gz';
+    $tmpTar = substr($tmpGz, 0, -3);
+    try {
+        file_put_contents($tmpGz, $plain, LOCK_EX);
+        unset($plain);
+        (new PharData($tmpGz))->decompress();
+        $archive = new PharData($tmpTar);
+        foreach (new RecursiveIteratorIterator($archive) as $entry) {
+            $name = str_replace('\\\\', '/', $entry->getPathName());
+            if (strpos($name, 'telegram.madeline/') === false && !str_ends_with($name, 'telegram.madeline')) {
+                throw new RuntimeException('Unexpected archive entry; restore aborted.');
+            }
+        }
+        if (file_exists($targetDir)) { throw new RuntimeException('A session already exists. Move it aside or remove it first.'); }
+        $archive->extractTo(dirname($targetDir), null, false);
+        if (!is_dir($targetDir)) { throw new RuntimeException('Archive did not contain the expected session folder.'); }
+        securePermissions($targetDir);
+    } finally {
+        foreach ([$tmpGz, $tmpTar] as $f) { if (is_file($f)) { @unlink($f); } }
+    }
+}
+
+try {
+    requireApi($autoload);
+    if (!is_dir($sessionDir)) { mkdir($sessionDir, 0700, true); }
+    @chmod($sessionDir, 0700);
+
+    while (true) {
+        echo "\n========== Madeline-Termux ==========" . PHP_EOL;
+        echo "1) Login with QR code" . PHP_EOL;
+        echo "2) Login with phone number + code" . PHP_EOL;
+        echo "3) Logout current session and remove local session" . PHP_EOL;
+        echo "4) Create password-protected session backup" . PHP_EOL;
+        echo "5) Restore encrypted session backup" . PHP_EOL;
+        echo "0) Exit" . PHP_EOL;
+        $choice = ask("Select: ");
+
+        if ($choice === '0') { break; }
+
+        if ($choice === '1') {
+            if (sessionExists($sessionPath)) { say("A session already exists. Use option 3 first if you intend to replace it."); continue; }
+            $apiId = ask("API ID: ");
+            $apiHash = askHidden("API Hash (hidden): ");
+            if (!ctype_digit($apiId) || $apiHash === '') { say("Invalid API ID/API Hash."); continue; }
+            $settings = new \\danog\\MadelineProto\\Settings;
+            $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
+            $api = new \\danog\\MadelineProto\\API($sessionPath, $settings);
+            say("QR login flow starting. Scan from Telegram > Settings > Devices > Link Desktop Device.");
+            $api->start();
+            $self = $api->getSelf();
+            if (empty($self['id'])) { throw new RuntimeException('Login could not be verified.'); }
+            securePermissions($sessionPath);
+            say("[OK] QR login verified; session saved locally.");
+            continue;
+        }
+
+        if ($choice === '2') {
+            if (sessionExists($sessionPath)) { say("A session already exists. Use option 3 first if you intend to replace it."); continue; }
+            $apiId = ask("API ID: ");
+            $apiHash = askHidden("API Hash (hidden): ");
+            $phone = ask("Phone number with country code (e.g. +98...): ");
+            if (!ctype_digit($apiId) || $apiHash === '' || !preg_match('/^\\+[1-9][0-9]{5,14}$/', $phone)) {
+                say("Invalid API ID, API Hash, or phone format."); continue;
+            }
+            $settings = new \\danog\\MadelineProto\\Settings;
+            $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
+            $api = new \\danog\\MadelineProto\\API($sessionPath, $settings);
+            $api->phoneLogin($phone);
+            $code = askHidden("Enter the Telegram login code: ");
+            try {
+                $api->completePhoneLogin($code);
+            } catch (\\danog\\MadelineProto\\RPCErrorException $e) {
+                if (!str_contains($e->getMessage(), 'SESSION_PASSWORD_NEEDED')) { throw $e; }
+                $password = askHidden("Two-step verification password: ");
+                $api->complete2faLogin($password);
+            }
+            $self = $api->getSelf();
+            if (empty($self['id'])) { throw new RuntimeException('Login could not be verified.'); }
+            securePermissions($sessionPath);
+            say("[OK] Phone login verified; session saved locally.");
+            continue;
+        }
+
+        if ($choice === '3') {
+            if (!sessionExists($sessionPath)) { say("No local session found."); continue; }
+            $confirm = ask("This logs out this Telegram device session, then deletes its local files. Type LOGOUT to continue: ");
+            if ($confirm !== 'LOGOUT') { say("Cancelled."); continue; }
+            $api = makeApi($sessionPath);
+            try { $api->logout(); } catch (Throwable $e) {
+                say("Telegram logout reported: " . $e->getMessage());
+                say("Local files were kept for safety. Check Telegram > Settings > Devices.");
+                continue;
+            }
+            unset($api);
+            $it = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator($sessionPath, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($it as $item) { $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname()); }
+            @rmdir($sessionPath);
+            say("[OK] Logout requested and local session files removed.");
+            continue;
+        }
+
+        if ($choice === '4') {
+            if (!sessionExists($sessionPath)) { say("No local session found to back up."); continue; }
+            $storage = getenv('HOME') . '/storage/downloads';
+            if (!is_dir($storage) || !is_writable($storage)) {
+                say("Downloads is not accessible. Run termux-setup-storage and allow access, then retry.");
+                continue;
+            }
+            $name = ask("Backup filename (without extension): ");
+            if (!preg_match('/^[A-Za-z0-9_-]{1,48}$/', $name)) { say("Use 1-48 English letters, numbers, _ or -."); continue; }
+            $p1 = askHidden("Choose backup password (12+ characters): ");
+            $p2 = askHidden("Repeat backup password: ");
+            if (strlen($p1) < 12 || !hash_equals($p1, $p2)) { say("Password too short or passwords do not match."); continue; }
+            $out = $storage . '/' . $name . '.mtbackup';
+            if (file_exists($out)) { say("That filename already exists; choose another name."); continue; }
+            encryptedBackup($sessionPath, $out, $p1);
+            say("[OK] Authenticated AES-256-GCM encrypted backup created: " . $out);
+            say("Keep the password separately. Never send the backup or password to anyone.");
+            continue;
+        }
+
+        if ($choice === '5') {
+            $storage = getenv('HOME') . '/storage/downloads';
+            $file = ask("Backup filename in Downloads (e.g. my-session.mtbackup): ");
+            if (!preg_match('/^[A-Za-z0-9_-]{1,48}\\.mtbackup$/', $file)) { say("Invalid filename."); continue; }
+            $backup = $storage . '/' . $file;
+            if (!is_file($backup)) { say("Backup file not found."); continue; }
+            if (sessionExists($sessionPath)) { say("A session already exists. Do not overwrite it; use option 3 only if you intend to log out that session."); continue; }
+            $password = askHidden("Backup password: ");
+            restoreBackup($backup, $sessionPath, $password);
+            say("[OK] Session backup decrypted and restored locally.");
+            say("Open Telegram > Settings > Devices to review active devices.");
+            continue;
+        }
+
+        say("Unknown option.");
+    }
+} catch (Throwable $e) {
+    fwrite(STDERR, "[ERROR] " . $e->getMessage() . PHP_EOL);
+    exit(1);
+}
