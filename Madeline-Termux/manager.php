@@ -216,25 +216,63 @@ try {
             $apiId = ask("API ID: ");
             $apiHash = askHidden("API Hash (hidden): ");
             $phone = ask("Phone number with country code (e.g. +98...): ");
-            if (!ctype_digit($apiId) || $apiHash === '' || !preg_match('/^\\+[1-9][0-9]{5,14}$/', $phone)) {
-                say("Invalid API ID, API Hash, or phone format."); continue;
+            if (!ctype_digit($apiId) || $apiHash === '' || !preg_match('/^\+[1-9][0-9]{5,14}$/', $phone)) {
+                say("Invalid API ID, API Hash, or phone format.");
+                pauseMenu();
+                continue;
             }
+
             $settings = new \danog\MadelineProto\Settings;
             $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
-            $api = new \danog\MadelineProto\API($sessionPath, $settings);
-            $api->phoneLogin($phone);
-            $code = askHidden("Enter the Telegram login code: ");
+            $api = null;
             try {
-                $api->completePhoneLogin($code);
-            } catch (\danog\MadelineProto\RPCErrorException $e) {
-                if (!str_contains($e->getMessage(), 'SESSION_PASSWORD_NEEDED')) { throw $e; }
-                $password = askHidden("Two-step verification password: ");
-                $api->complete2faLogin($password);
+                $api = new \danog\MadelineProto\API($sessionPath, $settings);
+                $sentCode = $api->phoneLogin($phone);
+                if (!is_array($sentCode) || empty($sentCode['phone_code_hash'])) {
+                    throw new RuntimeException('Telegram did not return a valid login-code request.');
+                }
+
+                $code = askHidden("Enter the Telegram login code: ");
+                if ($code === '') { throw new RuntimeException('The login code cannot be empty.'); }
+
+                $loginResult = null;
+                try {
+                    $loginResult = $api->completePhoneLogin($code);
+                } catch (\danog\MadelineProto\RPCErrorException $e) {
+                    if (!str_contains(strtoupper($e->getMessage()), 'SESSION_PASSWORD_NEEDED')) {
+                        throw $e;
+                    }
+                    $loginResult = ['_' => 'account.password'];
+                }
+
+                // Some MadelineProto versions return account.password instead
+                // of throwing SESSION_PASSWORD_NEEDED.
+                $resultType = is_array($loginResult) ? (string) ($loginResult['_'] ?? '') : '';
+                if ($resultType === 'account.password') {
+                    $password = askHidden("Two-step verification password: ");
+                    if ($password === '') { throw new RuntimeException('The two-step verification password cannot be empty.'); }
+                    $loginResult = $api->complete2faLogin($password);
+                    $resultType = is_array($loginResult) ? (string) ($loginResult['_'] ?? '') : '';
+                }
+
+                if ($resultType === 'account.needSignup') {
+                    throw new RuntimeException('This number is not registered as a Telegram account.');
+                }
+
+                $self = $api->getSelf();
+                if (!is_array($self) || empty($self['id'])) {
+                    throw new RuntimeException('Telegram did not confirm an authorized user session. No success was reported.');
+                }
+
+                securePermissions($sessionPath);
+                say("[OK] Phone login verified; session saved locally.");
+            } catch (\Throwable $e) {
+                say("[ERROR] Phone login failed: " . $e->getMessage());
+                say("No successful login was confirmed. Local data was kept; do not share the session folder.");
+            } finally {
+                if ($api !== null) { unset($api); }
             }
-            $self = $api->getSelf();
-            if (empty($self['id'])) { throw new RuntimeException('Login could not be verified.'); }
-            securePermissions($sessionPath);
-            say("[OK] Phone login verified; session saved locally.");
+            pauseMenu();
             continue;
         }
 
