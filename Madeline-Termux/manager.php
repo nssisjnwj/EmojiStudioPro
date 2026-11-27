@@ -21,7 +21,10 @@ function say(string $s): void { fwrite(STDOUT, $s . PHP_EOL); }
 function ask(string $s): string {
     fwrite(STDOUT, $s);
     $v = fgets(STDIN);
-    return trim($v === false ? '' : $v);
+    if ($v === false) {
+        throw new RuntimeException('Terminal input is closed. Reopen Termux and run php manager.php directly.');
+    }
+    return trim($v);
 }
 function askHidden(string $s): string {
     fwrite(STDOUT, $s);
@@ -174,7 +177,11 @@ try {
         echo "6) Set MTProto proxy for current session" . PHP_EOL;
         echo "7) Disable proxy and use Termux network directly" . PHP_EOL;
         echo "0) Exit" . PHP_EOL;
-        $choice = ask("Select: ");
+        $choice = ask("Select (0-7): ");
+        if ($choice === '') {
+            say("No selection received. Enter 6 first to configure a proxy, then paste the proxy link.");
+            continue;
+        }
 
         if ($choice === '0') { break; }
 
