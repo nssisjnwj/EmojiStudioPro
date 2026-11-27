@@ -240,16 +240,16 @@ try {
 
         if ($choice === '3') {
             if (!sessionExists($sessionPath)) { say("No local session found."); continue; }
-            $confirm = ask("آیا می‌خواهید نشست از حساب تلگرام خارج و فایل‌های محلی آن حذف شود؟ (برای تأیید y را وارد کنید؛ برای لغو هر کلید دیگری): ");
+            $confirm = ask("Log out this Telegram session and delete its local files? (y = yes, any other key = cancel): ");
             if (strtolower($confirm) !== 'y') {
-                say("عملیات لغو شد؛ نشست حذف نشد.");
+                say("Cancelled. The session was not deleted.");
                 pauseMenu();
                 continue;
             }
             $api = makeApi($sessionPath);
             try { $api->logout(); } catch (Throwable $e) {
                 say("Telegram logout reported: " . $e->getMessage());
-                say("فایل‌های محلی برای امنیت حفظ شدند. بخش Settings > Devices تلگرام را بررسی کنید.");
+                say("Local files were kept for safety. Check Telegram > Settings > Devices.");
                 pauseMenu();
                 continue;
             }
@@ -264,7 +264,7 @@ try {
                 }
                 @rmdir($sessionPath);
             }
-            say("[OK] خروج از حساب انجام شد و فایل‌های محلی نشست حذف شدند.");
+            say("[OK] Logged out and removed local session files.");
             pauseMenu();
             continue;
         }
