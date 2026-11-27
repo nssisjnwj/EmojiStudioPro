@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 /**
  * Local-only session manager for MadelineProto on Termux.
- * Never uploads session data. Encrypted backups use AES-256-GCM + PBKDF2.
+ * Never uploads session data. New backups use the OpenSSL Salted__ AES-256-CBC format with PBKDF2.
  */
 
 if (PHP_SAPI !== 'cli') {
@@ -133,8 +133,15 @@ function applyMtProxy(string $sessionPath, ?array $proxy): void {
     unset($api);
 }
 
-function deriveKey(string $password, string $salt): string {
-    return hash_pbkdf2('sha256', $password, $salt, 310000, 32, true);
+/**
+ * OpenSSL enc-compatible key material:
+ * PBKDF2-HMAC-SHA256, 10,000 iterations, 8-byte salt,
+ * AES-256-CBC (32-byte key + 16-byte IV).
+ * The serialized file is: "Salted__" + salt + raw ciphertext.
+ */
+function deriveOpenSslKeyIv(string $password, string $salt): array {
+    $material = hash_pbkdf2('sha256', $password, $salt, 10000, 48, true);
+    return [substr($material, 0, 32), substr($material, 32, 16)];
 }
 function encryptedBackup(string $sourceDir, string $outputFile, string $password): void {
     if (!extension_loaded('openssl')) { throw new RuntimeException('PHP OpenSSL extension is required.'); }
@@ -155,17 +162,16 @@ function encryptedBackup(string $sourceDir, string $outputFile, string $password
         }
         unset($phar);
         (new PharData($tar))->compress(Phar::GZ);
-        unset($phar);
         $plain = file_get_contents($gz);
         if ($plain === false) { throw new RuntimeException('Could not read temporary archive.'); }
-        $salt = random_bytes(16);
-        $iv = random_bytes(12);
-        $tag = '';
-        $cipher = openssl_encrypt($plain, 'aes-256-gcm', deriveKey($password, $salt), OPENSSL_RAW_DATA, $iv, $tag, 'MadelineTermuxBackupV1');
-        if ($cipher === false) { throw new RuntimeException('Encryption failed.'); }
-        $payload = "MTB1" . $salt . $iv . $tag . $cipher;
-        // Android shared-storage streams may not support flock/LOCK_EX.
-        // Write without an exclusive lock, then verify the exact byte count.
+
+        $salt = random_bytes(8);
+        [$key, $iv] = deriveOpenSslKeyIv($password, $salt);
+        $cipher = openssl_encrypt($plain, 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv);
+        if ($cipher === false) { throw new RuntimeException('OpenSSL AES-256-CBC encryption failed.'); }
+
+        // Exact OpenSSL "enc" salted envelope, recognized by Salted__ readers.
+        $payload = "Salted__" . $salt . $cipher;
         $written = file_put_contents($outputFile, $payload);
         if ($written === false || $written !== strlen($payload)) {
             if (is_file($outputFile)) { @unlink($outputFile); }
@@ -178,21 +184,35 @@ function encryptedBackup(string $sourceDir, string $outputFile, string $password
 }
 function restoreBackup(string $backupFile, string $targetDir, string $password): void {
     $payload = file_get_contents($backupFile);
-    if ($payload === false || strlen($payload) < 48 || substr($payload, 0, 4) !== 'MTB1') {
+    if ($payload === false || strlen($payload) < 32) {
         throw new RuntimeException('Unsupported or damaged backup file.');
     }
-    $salt = substr($payload, 4, 16);
-    $iv = substr($payload, 20, 12);
-    $tag = substr($payload, 32, 16);
-    $cipher = substr($payload, 48);
-    $plain = openssl_decrypt($cipher, 'aes-256-gcm', deriveKey($password, $salt), OPENSSL_RAW_DATA, $iv, $tag, 'MadelineTermuxBackupV1');
-    if ($plain === false) { throw new RuntimeException('Wrong password or backup integrity check failed.'); }
+
+    // New backups use the OpenSSL enc-compatible Salted__ AES-256-CBC format.
+    if (substr($payload, 0, 8) === "Salted__") {
+        $salt = substr($payload, 8, 8);
+        $cipher = substr($payload, 16);
+        [$key, $iv] = deriveOpenSslKeyIv($password, $salt);
+        $plain = openssl_decrypt($cipher, 'aes-256-cbc', $key, OPENSSL_RAW_DATA, $iv);
+    } elseif (substr($payload, 0, 4) === 'MTB1' && strlen($payload) >= 48) {
+        // Backward compatibility with backups created by earlier manager versions.
+        $salt = substr($payload, 4, 16);
+        $iv = substr($payload, 20, 12);
+        $tag = substr($payload, 32, 16);
+        $cipher = substr($payload, 48);
+        $legacyKey = hash_pbkdf2('sha256', $password, $salt, 310000, 32, true);
+        $plain = openssl_decrypt($cipher, 'aes-256-gcm', $legacyKey, OPENSSL_RAW_DATA, $iv, $tag, 'MadelineTermuxBackupV1');
+    } else {
+        throw new RuntimeException('Unsupported backup format. Expected an OpenSSL Salted__ file.');
+    }
+    if ($plain === false) { throw new RuntimeException('Wrong password or backup integrity/decryption check failed.'); }
 
     $tmpGz = sys_get_temp_dir() . '/mp-restore-' . bin2hex(random_bytes(8)) . '.tar.gz';
     $tmpTar = substr($tmpGz, 0, -3);
     try {
-        file_put_contents($tmpGz, $plain, LOCK_EX);
+        $written = file_put_contents($tmpGz, $plain, LOCK_EX);
         unset($plain);
+        if ($written === false) { throw new RuntimeException('Could not write temporary restore archive.'); }
         (new PharData($tmpGz))->decompress();
         $archive = new PharData($tmpTar);
         foreach (new RecursiveIteratorIterator($archive) as $entry) {
@@ -375,7 +395,7 @@ try {
             $out = $storage . '/' . $name . '.enc';
             if (file_exists($out)) { say("That filename already exists; choose another name."); continue; }
             encryptedBackup($sessionPath, $out, $p1);
-            say("[OK] Authenticated AES-256-GCM encrypted backup created: " . $out);
+            say("[OK] OpenSSL Salted__ AES-256-CBC encrypted backup created: " . $out);
             say("Keep the password separately. Never send the backup or password to anyone.");
             continue;
         }
