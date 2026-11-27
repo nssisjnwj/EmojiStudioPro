@@ -199,12 +199,16 @@ try {
                 continue;
             }
             unset($api);
-            $it = new RecursiveIteratorIterator(
-                new RecursiveDirectoryIterator($sessionPath, FilesystemIterator::SKIP_DOTS),
-                RecursiveIteratorIterator::CHILD_FIRST
-            );
-            foreach ($it as $item) { $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname()); }
-            @rmdir($sessionPath);
+            if (is_dir($sessionPath)) {
+                $it = new RecursiveIteratorIterator(
+                    new RecursiveDirectoryIterator($sessionPath, FilesystemIterator::SKIP_DOTS),
+                    RecursiveIteratorIterator::CHILD_FIRST
+                );
+                foreach ($it as $item) {
+                    $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+                }
+                @rmdir($sessionPath);
+            }
             say("[OK] Logout requested and local session files removed.");
             continue;
         }
