@@ -135,12 +135,12 @@ function applyMtProxy(string $sessionPath, ?array $proxy): void {
 
 /**
  * OpenSSL enc-compatible key material:
- * PBKDF2-HMAC-SHA256, 10,000 iterations, 8-byte salt,
+ * PBKDF2-HMAC-SHA256, 200,000 iterations, 8-byte salt,
  * AES-256-CBC (32-byte key + 16-byte IV).
  * The serialized file is: "Salted__" + salt + raw ciphertext.
  */
 function deriveOpenSslKeyIv(string $password, string $salt): array {
-    $material = hash_pbkdf2('sha256', $password, $salt, 10000, 48, true);
+    $material = hash_pbkdf2('sha256', $password, $salt, 200000, 48, true);
     return [substr($material, 0, 32), substr($material, 32, 16)];
 }
 function encryptedBackup(string $sourceDir, string $outputFile, string $password): void {
