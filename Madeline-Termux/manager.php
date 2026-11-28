@@ -152,7 +152,7 @@ function createPremiumZip(string $sourceDir, string $outputFile): void {
             'created_at' => date(DATE_ATOM),
             'source' => 'Madeline-Termux option 8',
             'session_directory' => $sessionFolder,
-            'contains_credentials' => false,
+            'contains_active_session_authorization' => true,
             'note' => 'Login credentials and proxy secrets are intentionally not included in this metadata.'
         ];
         $archive->addFromString(
