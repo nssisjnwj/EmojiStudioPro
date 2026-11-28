@@ -131,6 +131,67 @@ function copySessionDirectory(string $source, string $destination): void {
     }
 }
 
+
+function createPremiumZip(string $sourceDir, string $outputFile): void {
+    if (!class_exists(PharData::class)) {
+        throw new RuntimeException('PHP PharData is unavailable; ZIP export cannot be created.');
+    }
+    if (!is_dir($sourceDir) || file_exists($outputFile)) {
+        throw new RuntimeException('Source session is missing or the ZIP filename already exists.');
+    }
+
+    $sessionFolder = 'telegram.madeline.pending-' . bin2hex(random_bytes(5));
+    $archive = null;
+    try {
+        $archive = new PharData($outputFile, 0, null, Phar::ZIP);
+        $archive->addEmptyDir('premium');
+        $archive->addEmptyDir('premium/' . $sessionFolder);
+
+        $exportInfo = [
+            'format' => 'premium-session-zip',
+            'created_at' => date(DATE_ATOM),
+            'source' => 'Madeline-Termux option 8',
+            'session_directory' => $sessionFolder,
+            'contains_credentials' => false,
+            'note' => 'Login credentials and proxy secrets are intentionally not included in this metadata.'
+        ];
+        $archive->addFromString(
+            'premium/login_request.json',
+            json_encode($exportInfo, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL
+        );
+        $archive->addFromString('premium/login_status.txt', "exported
+");
+        $archive->addFromString('premium/waiter_spawn.log', "ZIP export created by Madeline-Termux option 8 at " . date(DATE_ATOM) . PHP_EOL);
+        $archive->addFromString('premium/waiter.pid', "0
+");
+        $archive->addFromString('premium/login_debug.log', "Session files copied from the local authorized session directory. No login request was started by this export." . PHP_EOL);
+
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($sourceDir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST
+        );
+        foreach ($it as $item) {
+            $relative = substr($item->getPathname(), strlen($sourceDir) + 1);
+            $relative = str_replace(DIRECTORY_SEPARATOR, '/', $relative);
+            $entry = 'premium/' . $sessionFolder . '/' . $relative;
+            if ($item->isDir()) {
+                $archive->addEmptyDir($entry);
+            } elseif ($item->isFile()) {
+                $archive->addFile($item->getPathname(), $entry);
+            }
+        }
+        unset($archive);
+        if (!is_file($outputFile) || filesize($outputFile) === 0) {
+            throw new RuntimeException('ZIP archive was not written correctly.');
+        }
+        @chmod($outputFile, 0600);
+    } catch (Throwable $e) {
+        unset($archive);
+        if (is_file($outputFile)) { @unlink($outputFile); }
+        throw $e;
+    }
+}
+
 function makeApi(string $sessionPath): \danog\MadelineProto\API {
     return new \danog\MadelineProto\API($sessionPath);
 }
@@ -277,7 +338,7 @@ try {
         echo "5) Restore encrypted session backup" . PHP_EOL;
         echo "6) Set MTProto proxy for current session" . PHP_EOL;
         echo "7) Disable proxy and use Termux network directly" . PHP_EOL;
-        echo "8) Export native MadelineProto session folder (un encrypted)" . PHP_EOL;
+        echo "8) Save session as premium-compatible ZIP archive" . PHP_EOL;
         echo "0) Exit" . PHP_EOL;
         $choice = ask("Select (0-8): ");
         if ($choice === '') {
@@ -457,17 +518,19 @@ try {
                 say("Downloads is not accessible. Run termux-setup-storage and allow access, then retry.");
                 continue;
             }
-            say("[WARNING] This is a raw authorized Telegram session copy, not encrypted.");
-            say("Anyone who obtains it may be able to access the Telegram account.");
-            $confirm = ask("Continue only if this is your own account and private destination? (y/n): ");
+            say("[WARNING] The ZIP contains your active Telegram session authorization files.");
+            say("Anyone who obtains the ZIP may be able to access the Telegram account.");
+            say("API hash, phone number, proxy password, and proxy secret are not added to the metadata.");
+            $confirm = ask("Continue only for your own account and a private destination? (y/n): ");
             if (strtolower($confirm) !== 'y') { say("Cancelled."); pauseMenu(); continue; }
-            $name = ask("Export folder name (without extension): ");
+            $name = ask("ZIP filename (without extension): ");
             if (!preg_match('/^[A-Za-z0-9_-]{1,48}$/', $name)) { say("Use 1-48 English letters, numbers, _ or -."); continue; }
-            $out = $storage . '/' . $name . '.madeline';
+            $out = $storage . '/' . $name . '.zip';
             if (file_exists($out)) { say("That filename already exists; choose another name."); continue; }
-            copySessionDirectory($sessionPath, $out);
-            say("[OK] Native MadelineProto session directory copied to: " . $out);
-            say("Keep this folder private. Transfer it only to a server you control, store it outside public_html, and delete the exported copy after secure import.");
+            createPremiumZip($sessionPath, $out);
+            say("[OK] ZIP archive created: " . $out);
+            say("Archive structure: premium/ with login metadata and telegram.madeline.pending-XXXXXXXXXX/ session files.");
+            say("Keep the ZIP private. Do not upload it to public storage or share it with anyone.");
             pauseMenu();
             continue;
         }
