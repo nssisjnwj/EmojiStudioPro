@@ -98,6 +98,39 @@ function activateCandidateSession(string $candidate, string $target, string $ses
         say('It remains an authorized Telegram device until you log it out from Telegram > Settings > Devices.');
     }
 }
+function copySessionDirectory(string $source, string $destination): void {
+    if (!is_dir($source) || file_exists($destination)) {
+        throw new RuntimeException('Source session is missing or destination already exists.');
+    }
+    if (!mkdir($destination, 0700, true)) {
+        throw new RuntimeException('Could not create export directory.');
+    }
+    try {
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($source, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST
+        );
+        foreach ($it as $item) {
+            $relative = substr($item->getPathname(), strlen($source) + 1);
+            $target = $destination . DIRECTORY_SEPARATOR . $relative;
+            if ($item->isDir()) {
+                if (!is_dir($target) && !mkdir($target, 0700, true)) {
+                    throw new RuntimeException('Could not create a session subdirectory.');
+                }
+            } elseif ($item->isFile()) {
+                if (!copy($item->getPathname(), $target)) {
+                    throw new RuntimeException('Could not copy a session file.');
+                }
+                @chmod($target, 0600);
+            }
+        }
+        securePermissions($destination);
+    } catch (Throwable $e) {
+        removeDirectoryTree($destination);
+        throw $e;
+    }
+}
+
 function makeApi(string $sessionPath): \danog\MadelineProto\API {
     return new \danog\MadelineProto\API($sessionPath);
 }
