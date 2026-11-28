@@ -244,10 +244,11 @@ try {
         echo "5) Restore encrypted session backup" . PHP_EOL;
         echo "6) Set MTProto proxy for current session" . PHP_EOL;
         echo "7) Disable proxy and use Termux network directly" . PHP_EOL;
+        echo "8) Export native MadelineProto session folder (un encrypted)" . PHP_EOL;
         echo "0) Exit" . PHP_EOL;
-        $choice = ask("Select (0-7): ");
+        $choice = ask("Select (0-8): ");
         if ($choice === '') {
-            say("No selection received. Please enter a menu number from 0 to 7.");
+            say("No selection received. Please enter a menu number from 0 to 8.");
             continue;
         }
 
@@ -414,6 +415,29 @@ try {
             continue;
         }
 
+
+
+        if ($choice === '8') {
+            if (!sessionExists($sessionPath)) { say("No local session found to export."); continue; }
+            $storage = getenv('HOME') . '/storage/downloads';
+            if (!is_dir($storage) || !is_writable($storage)) {
+                say("Downloads is not accessible. Run termux-setup-storage and allow access, then retry.");
+                continue;
+            }
+            say("[WARNING] This is a raw authorized Telegram session copy, not encrypted.");
+            say("Anyone who obtains it may be able to access the Telegram account.");
+            $confirm = ask("Continue only if this is your own account and private destination? (y/n): ");
+            if (strtolower($confirm) !== 'y') { say("Cancelled."); pauseMenu(); continue; }
+            $name = ask("Export folder name (without extension): ");
+            if (!preg_match('/^[A-Za-z0-9_-]{1,48}$/', $name)) { say("Use 1-48 English letters, numbers, _ or -."); continue; }
+            $out = $storage . '/' . $name . '.madeline';
+            if (file_exists($out)) { say("That filename already exists; choose another name."); continue; }
+            copySessionDirectory($sessionPath, $out);
+            say("[OK] Native MadelineProto session directory copied to: " . $out);
+            say("Keep this folder private. Transfer it only to a server you control, store it outside public_html, and delete the exported copy after secure import.");
+            pauseMenu();
+            continue;
+        }
 
         if ($choice === '6') {
             if (!sessionExists($sessionPath)) { say("No local session found. Log in first."); continue; }
