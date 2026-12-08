@@ -1,6 +1,12 @@
 <?php
 declare(strict_types=1);
 
+use danog\MadelineProto\Settings;
+use danog\MadelineProto\SimpleEventHandler;
+use danog\MadelineProto\EventHandler\Attributes\Handler;
+use danog\MadelineProto\EventHandler\SimpleFilter\Incoming;
+use danog\MadelineProto\EventHandler\SimpleFilter\PrivateMessage;
+
 /**
  * Private Telegram auto-reply account.
  * Run only from CLI. This is a user account session, not a BotFather bot.
@@ -29,24 +35,15 @@ $config = require $configFile;
 $apiId = (int) ($config['api_id'] ?? 0);
 $apiHash = (string) ($config['api_hash'] ?? '');
 $sessionPath = (string) ($config['session_path'] ?? '');
-$cooldown = max(0, (int) ($config['cooldown_seconds'] ?? 86400));
-$replyText = (string) ($config['reply_text'] ?? 'سلام، خوبید؟ بفرمایید');
 
 if ($apiId <= 0 || $apiHash === '' || $sessionPath === '') {
-    fwrite(STDERR, "Set TG_API_ID, TG_API_HASH and TG_SESSION_PATH in config.php/environment.\n");
+    fwrite(STDERR, "Set API ID, API Hash and session_path in config.php.\n");
     exit(1);
 }
 if ($sessionPath[0] !== '/' || !is_dir($sessionPath) || !is_readable($sessionPath)) {
     fwrite(STDERR, "Session path must be an existing absolute private directory.\n");
     exit(1);
 }
-
-use danog\MadelineProto\Settings;
-use danog\MadelineProto\SimpleEventHandler;
-use danog\MadelineProto\EventHandler\Attributes\Handler;
-use danog\MadelineProto\EventHandler\Message;
-use danog\MadelineProto\EventHandler\SimpleFilter\Incoming;
-use danog\MadelineProto\EventHandler\SimpleFilter\PrivateMessage;
 
 final class AutoReplyHandler extends SimpleEventHandler
 {
@@ -75,7 +72,8 @@ final class AutoReplyHandler extends SimpleEventHandler
 
         // Save before sending so reconnects do not cause duplicate replies.
         $this->lastReplyAt[$chatKey] = $now;
-        $message->reply((string) ($config['reply_text'] ?? 'سلام، خوبید؟ بفرمایید'));
+        $replyText = (string) ($config['reply_text'] ?? 'سلام، خوبید؟ بفرمایید');
+        $message->reply($replyText);
     }
 }
 
