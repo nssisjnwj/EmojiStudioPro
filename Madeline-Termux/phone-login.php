@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 /**
  * Termux phone-code login using MadelineProto's official interactive CLI start().
- * This is a separate recovery path; it does not modify manager.php.
+ * Separate recovery path; does not modify manager.php.
  * Run: php phone-login.php
  */
 
@@ -18,12 +18,38 @@ $base = __DIR__;
 $autoload = $base . '/vendor/autoload.php';
 $sessionDir = $base . '/session';
 $activePath = $sessionDir . '/telegram.madeline';
+$tty = @fopen('/dev/tty', 'r');
+if ($tty === false) {
+    $tty = STDIN;
+}
 
 function prompt(string $label): string {
+    global $tty;
     fwrite(STDOUT, $label);
-    $line = fgets(STDIN);
+    $line = fgets($tty);
     if ($line === false) {
         throw new RuntimeException('Could not read from Termux terminal.');
+    }
+    return trim($line);
+}
+
+function promptHidden(string $label): string {
+    global $tty;
+    fwrite(STDOUT, $label);
+    $isTty = function_exists('stream_isatty') && @stream_isatty($tty);
+    if ($isTty) {
+        @shell_exec('stty -echo');
+    }
+    try {
+        $line = fgets($tty);
+    } finally {
+        if ($isTty) {
+            @shell_exec('stty echo');
+            fwrite(STDOUT, PHP_EOL);
+        }
+    }
+    if ($line === false) {
+        throw new RuntimeException('Could not read hidden input from Termux terminal.');
     }
     return trim($line);
 }
@@ -59,7 +85,7 @@ if (is_dir($activePath) && count(array_diff(scandir($activePath) ?: [], ['.', '.
 }
 
 $apiId = prompt('API ID: ');
-$apiHash = prompt('API Hash: ');
+$apiHash = promptHidden('API Hash (hidden): ');
 
 if (!ctype_digit($apiId) || $apiHash === '') {
     fwrite(STDERR, "Invalid API ID or API Hash.\n");
@@ -73,8 +99,8 @@ $settings->getAppInfo()->setApiId((int) $apiId)->setApiHash($apiHash);
 $api = null;
 
 try {
-    fwrite(STDOUT, "\nStarting MadelineProto's interactive phone login.\n");
-    fwrite(STDOUT, "Choose user login when prompted, then enter your phone number, Telegram code, and 2FA password if requested.\n\n");
+    fwrite(STDOUT, "\nStarting MadelineProto's interactive CLI login.\n");
+    fwrite(STDOUT, "Choose user login, then enter your phone number, Telegram code, and 2FA password if requested.\n\n");
 
     $api = new danog\MadelineProto\API($candidate, $settings);
     $api->start();
@@ -104,7 +130,7 @@ try {
 
     secureTree($activePath);
     fwrite(STDOUT, "\n[OK] Phone login verified. Session saved locally.\n");
-    fwrite(STDOUT, "Next: php transfer.php  (only after confirming the login)\n");
+    fwrite(STDOUT, "Next: php transfer.php (only after confirming the login).\n");
 } catch (Throwable $e) {
     fwrite(STDERR, "\n[ERROR] Login was not confirmed: " . $e->getMessage() . "\n");
     if ($api !== null) {
