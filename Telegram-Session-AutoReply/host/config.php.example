@@ -6,10 +6,10 @@ declare(strict_types=1);
  * Keep config.php and the session directory outside public_html.
  */
 return [
-    'api_id' => (int) (getenv('TG_API_ID') ?: 0),
-    'api_hash' => (string) (getenv('TG_API_HASH') ?: ''),
-    // Use the exact absolute directory created by restore-cpanel.php.
-    'session_path' => (string) (getenv('TG_SESSION_PATH') ?: ''),
+    'api_id' => 0, // Your Telegram API ID (integer)
+    'api_hash' => '', // Your Telegram API Hash
+    // Exact absolute directory created by restore-cpanel.php:
+    'session_path' => '/home/USERNAME/private/telegram.madeline',
     // One automatic greeting per private chat every 24 hours.
     'cooldown_seconds' => 86400,
     'reply_text' => 'سلام، خوبید؟ بفرمایید',
